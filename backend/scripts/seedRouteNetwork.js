@@ -325,6 +325,12 @@ async function seedFutureScheduledJourneys(conn, routeMap, trainMap, daysAheadCo
         ['Asyut - Aswan',         'T007', 12, 10, 310], // 12:10 -> 17:20 (TIGHT: 10m < 15m MIN_TRANSFER -> rejected!)
         ['Asyut - Aswan',         'T005', 11, 45, 320], // 11:45 -> 17:05 (IMPOSSIBLE: departs before 12:00 arrival!)
 
+        // Three distinct Cairo -> Aswan options. Fares are distance-based, so they differ
+        // only when the path length differs. Safest remains one of the trains above.
+        ['Luxor - Aswan',         'T006', 14, 45, 145], // 14:45 -> 17:10 (after 08:00 Cairo->Luxor = 9h10m, 915 km, Fastest)
+        ['Cairo - Minya',         'T001',  7, 20, 140], // 07:20 -> 09:40
+        ['Minya - Luxor',         'T004',  9, 55, 270], // 09:55 -> 14:25 (then 14:45 Luxor->Aswan = 9h50m, 885 km, Cheapest)
+
         // ── Scenario 2: Cairo -> Luxor (Fastest vs Cheapest transfer vs Safest off-peak) ──
         ['Cairo - Luxor',         'T001',  8,  0, 390], // 08:00 -> 14:30 (Fastest, 350 EGP, rush-hour higher delay)
         ['Cairo - Minya',         'T004',  7,  0, 150], // 07:00 -> 09:30 (122.50 EGP)

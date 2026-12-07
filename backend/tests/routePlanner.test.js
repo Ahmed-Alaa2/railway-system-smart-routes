@@ -458,3 +458,58 @@ test('Validation errors & trace cap are enforced cleanly', async () => {
     assert.equal(capped.trace.steps.length, 2);
     assert.equal(capped.trace.truncated, true);
 });
+
+// Cairo -> Luxor direct trains of equal distance (so equal fare), used by the explanation tests
+const mkDirect = (id, dep, arr, distKm = 700) =>
+    mkJourney({ id, origId: 1, origCity: 'Cairo', destId: 6, destCity: 'Luxor', distKm, dep, arr });
+
+const planLuxor = (journeys, delays = {}) =>
+    planRoutes({
+        stations: STATIONS,
+        journeys,
+        originInput: 'Cairo',
+        destinationInput: 'Luxor',
+        delayProvider: fixedDelayProvider(delays),
+        referenceTime: REF_TIME,
+    });
+
+test('Explanations state when priorities share a route and nothing beats it', async () => {
+    const res = await planLuxor([mkDirect(80, '2026-12-10T08:00:00', '2026-12-10T14:30:00')]);
+    const { fastest, cheapest, safest } = res.recommendations;
+
+    assert.match(fastest.explanation, /Same route as the cheapest and safest options\./);
+    assert.match(fastest.explanation, /No faster alternative exists/);
+    assert.match(cheapest.explanation, /Same route as the fastest and safest options\./);
+    assert.match(cheapest.explanation, /No cheaper alternative exists/);
+    assert.match(safest.explanation, /Same route as the fastest and cheapest options\./);
+});
+
+test('Explanations recognise the same itinerary on a different date', async () => {
+    // Identical timetable on two days; the second day has less delay, so safest picks it
+    const res = await planLuxor(
+        [
+            mkDirect(81, '2026-12-10T08:00:00', '2026-12-10T14:30:00'),
+            { ...mkDirect(82, '2026-12-11T08:00:00', '2026-12-11T14:30:00'), route_id: 181 },
+        ],
+        { 81: 40, 82: 5 }
+    );
+
+    assert.notEqual(
+        res.recommendations.safest.segments[0].journey_id,
+        res.recommendations.cheapest.segments[0].journey_id
+    );
+    assert.match(res.recommendations.safest.explanation, /option(s)?, on a different date\./);
+});
+
+test('No "no cheaper alternative" claim when a cheaper route exists but was not selected', async () => {
+    const journeys = [
+        mkDirect(83, '2026-12-10T08:00:00', '2026-12-10T14:00:00'),
+        // EGP 1 cheaper but far slower: weighted cheapest still picks #83
+        mkDirect(84, '2026-12-10T09:00:00', '2026-12-11T05:00:00', 698),
+    ];
+    const res = await planLuxor(journeys);
+
+    assert.equal(res.recommendations.cheapest.segments[0].journey_id, 83);
+    assert.doesNotMatch(res.recommendations.cheapest.explanation, /No cheaper alternative/);
+    assert.match(res.recommendations.fastest.explanation, /No faster alternative exists/);
+});

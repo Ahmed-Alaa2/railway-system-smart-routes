@@ -598,7 +598,40 @@ export function runTimeExpandedDijkstra({
     };
 }
 
-function buildDataDrivenExplanation(priorityKey, routeResult, allResults) {
+const PRESET_LABELS = new Intl.ListFormat('en', { type: 'conjunction' });
+
+/** Same trains on the same routes at the same clock times, regardless of the date. */
+function itineraryKey(segments) {
+    return segments
+        .map((s) => {
+            const dep = new Date(s.departure);
+            return `${s.route_id}:${s.train_id}:${dep.getHours()}:${dep.getMinutes()}`;
+        })
+        .join('|');
+}
+
+function describeSharedRoutes(priorityKey, routeResult, allResults) {
+    const journeyKey = (r) => r.segments.map((s) => s.journey_id).join('|');
+    const sameJourneys = [];
+    const sameItinerary = [];
+
+    for (const other of VALID_PRIORITIES) {
+        const res = allResults[other];
+        if (other === priorityKey || !res?.found) continue;
+        if (journeyKey(res) === journeyKey(routeResult)) sameJourneys.push(other);
+        else if (itineraryKey(res.segments) === itineraryKey(routeResult.segments)) sameItinerary.push(other);
+    }
+
+    const notes = [];
+    const options = (list) => `${PRESET_LABELS.format(list)} option${list.length > 1 ? 's' : ''}`;
+    if (sameJourneys.length > 0) notes.push(`Same route as the ${options(sameJourneys)}.`);
+    if (sameItinerary.length > 0) {
+        notes.push(`Same route as the ${options(sameItinerary)}, on a different date.`);
+    }
+    return notes;
+}
+
+function buildDataDrivenExplanation(priorityKey, routeResult, allResults, bounds) {
     if (!routeResult?.found) return 'No valid route found within transfer and timing constraints.';
 
     const { totals, segments, transfersDetail } = routeResult;
@@ -646,7 +679,19 @@ function buildDataDrivenExplanation(priorityKey, routeResult, allResults) {
     const delayNote = `Highest segment delay: ${highestDelaySeg.route_name} (~${highestDelaySeg.expected_delay} min expected).`;
     const compText = comparisonNotes.length > 0 ? ` — ${comparisonNotes.join('; ')}` : '';
 
-    return `Selected for ${priorityKey}: ${formatDurationText(totals.total_time_minutes)}, EGP ${totals.total_price}, ${transferSummary}${compText}. ${delayNote}`;
+    const availabilityNotes = describeSharedRoutes(priorityKey, routeResult, allResults);
+    if (priorityKey === 'fastest' && totals.total_time_minutes <= bounds.minTimeMinutes) {
+        availabilityNotes.push('No faster alternative exists for this search.');
+    }
+    if (priorityKey === 'cheapest' && totals.total_price <= bounds.minPrice) {
+        availabilityNotes.push('No cheaper alternative exists for this search.');
+    }
+
+    return [
+        `Selected for ${priorityKey}: ${formatDurationText(totals.total_time_minutes)}, EGP ${totals.total_price}, ${transferSummary}${compText}.`,
+        ...availabilityNotes,
+        delayNote,
+    ].join(' ');
 }
 
 function validateAndBuildWeights(customWeights) {
@@ -773,6 +818,22 @@ export async function planRoutes({
         });
     }
 
+    // True minimum time and fare over the same graph, so "no faster/cheaper alternative"
+    // is a checked fact rather than a comparison between the three presets only.
+    const lowestTotal = (weights, field) => {
+        const res = runTimeExpandedDijkstra({
+            graph,
+            destinationStationId: destination.station_id,
+            weights,
+            maxTransfers,
+        });
+        return res.found ? res.totals[field] : null;
+    };
+    const bounds = {
+        minTimeMinutes: lowestTotal({ time: 1, price: 0, delay: 0, transfer: 0 }, 'total_time_minutes'),
+        minPrice: lowestTotal({ time: 0, price: 1, delay: 0, transfer: 0 }, 'total_price'),
+    };
+
     const recommendations = {};
     for (const [k, res] of Object.entries(results))
          {
@@ -784,7 +845,7 @@ export async function planRoutes({
                   totals: res.totals,
                   segments: res.segments,
                   transfersDetail: res.transfersDetail,
-                  explanation: buildDataDrivenExplanation(k, res, results),
+                  explanation: buildDataDrivenExplanation(k, res, results, bounds),
               }
             : {
                   found: false,

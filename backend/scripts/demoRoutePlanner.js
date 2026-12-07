@@ -38,7 +38,7 @@ function formatRouteLine(label, route) {
 
 (async () => {
     try {
-        console.log('\n=== DEMO 1: Cairo -> Aswan (Transfer via Asyut vs Direct) ===');
+        console.log('\n=== DEMO 1: Cairo -> Aswan (Fastest vs Cheapest vs Safest) ===');
         const aswanRes = await recommendRoutesFromDb({
             originInput: 'Cairo',
             destinationInput: 'Aswan',
