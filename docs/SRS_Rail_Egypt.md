@@ -58,6 +58,7 @@ This SRS is intended for the following audiences:
 | 1.1 | November 2026 | All members | Initial conflict resolution and missing FRs/UCs added |
 | 1.2 | November 2026 | All members | Alignment of actor roles, permissions, OTP lifecycle, and derived booking states |
 | 1.3 | November 2026 | All members | Full alignment: unified train types (express/normal), cancellation sequence diagram updated for Admin, search filters, and glossary refined |
+| 1.4 | December 2026 | All members | Smart Route Recommendation: FR-21 to FR-27, UC-23 to UC-27, NFR-P05, NFR-R04, new endpoints and the AI delay service |
 
 ---
 
@@ -89,6 +90,7 @@ The purpose of the **Rail Egypt** software system is to provide a web-based plat
 - Booking history viewing and cancellation
 - Administrative CRUD operations for all railway entities
 - Role-based access control (Passenger, Admin, Super Admin)
+- Smart route recommendation with train transfers, based on expected delays (simulated delay data)
 
 **Boundaries — The system does NOT cover:**
 - Physical ticket printing hardware
@@ -96,6 +98,8 @@ The purpose of the **Rail Egypt** software system is to provide a web-based plat
 - Integration with third-party payment gateways (payment is simulated)
 - Mobile native applications
 - Per-carriage-class dynamic pricing (planned for a future version; see Section 11, EV-09)
+- Booking a multi-leg route as one transaction (see Section 11, EV-11)
+- Delay predictions based on real railway operating data
 
 ### 2.3 Overview
 
@@ -121,6 +125,10 @@ The remainder of this SRS is organised as follows:
 | Term / Abbreviation | Definition |
 |---------------------|------------|
 | SRS | Software Requirements Specification — this document |
+| Time-Expanded Graph | A graph whose nodes are (station, time) events, so that only feasible train connections exist |
+| Dijkstra | Shortest-path algorithm used to find the lowest weighted-cost route |
+| Expected delay | Predicted delay in minutes for a journey, from the AI model or from historical averages |
+| MAE / RMSE / R² | Standard measures of prediction error and fit used to evaluate the delay model |
 | API | Application Programming Interface — the backend REST service that the frontend communicates with |
 | REST | Representational State Transfer — the architectural style used for the API |
 | JWT | JSON Web Token — a compact token format used for stateless user authentication |
@@ -233,6 +241,9 @@ The remainder of this SRS is organised as follows:
 | SF-20 | Admin: Dashboard | Display aggregate system statistics, fleet capacity metrics, and route reports |
 | SF-21 | Role-Based Access Control | Restrict access to features based on user role (Passenger, Admin, Super Admin) |
 | SF-22 | Double-Booking Prevention | Prevent two users from booking the same seat on the same journey |
+| SF-23 | Smart Route Recommendation | Recommend fastest, cheapest, safest and custom-weighted routes, including transfers |
+| SF-24 | Delay Prediction | Estimate journey delays with a machine-learning model, falling back to historical averages |
+| SF-25 | Route Exploration & Replan | Replay the route search, simulate disruptions, view a delay heatmap and model information |
 
 ### 5.2 Constraints
 
@@ -288,11 +299,20 @@ The system follows a **3-Tier Client-Server Architecture** consisting of a Prese
 └──────────────────────┘
 ```
 
+**AI Delay Service (added in version 1.4):** the Express server calls a separate Python FastAPI service over HTTP (`POST /predict-delay/batch`) for delay predictions only. If that service fails or exceeds its timeout, the server uses historical averages from MySQL.
+
+```
+React SPA ──REST──> Express server ──SQL──> MySQL
+                          │
+                          └──HTTP──> FastAPI delay service (optional, port 8000)
+```
+
 **Architecture Decisions:**
 - The frontend and backend are separate applications communicating via REST API, enabling independent deployment
 - The backend is organised into three sub-layers: **Routes** (define endpoints and apply middleware), **Controllers** (handle request/response logic), **Repositories** (execute database queries)
 - Authentication middleware validates JWTs on every protected request
 - Role middleware checks user roles before granting access to admin endpoints
+- A **Services** layer (`backend/src/services/`) holds route planning and delay estimation; the planner receives its data and delay provider as arguments so it can be tested without a database
 
 ---
 
@@ -476,6 +496,60 @@ The system follows a **3-Tier Client-Server Architecture** consisting of a Prese
 > [!IMPORTANT]
 > Guests (unauthenticated users) **cannot** search for journeys or view seat availability. All search and booking endpoints require authentication.
 
+### FR-21: Smart Route Recommendation
+
+| Field | Description |
+|-------|-------------|
+| **Input** | Origin, destination, optional date (not in the past) |
+| **Processing** | Search scheduled future journeys on active trains with free seats using Dijkstra on a Time-Expanded Graph. A transfer requires a wait of 15 to 240 minutes; at most 2 transfers |
+| **Output** | For each priority: legs, total time, price (economy rate), expected delay, transfers, and a text explanation. The explanation states when priorities share a route and when no faster or cheaper route exists. `found: false` when no route fits |
+| **Booking** | A direct route links to the journey's booking page. A multi-leg route is shown as not yet bookable |
+| **Access** | Authenticated users |
+
+### FR-22: Route Priorities and Custom Weights
+
+| Field | Description |
+|-------|-------------|
+| **Presets** | Fastest, cheapest, safest (lowest weighted delay and transfers) |
+| **Custom** | Non-negative weights for time, price, delay and transfers; at least one above zero |
+
+### FR-23: Delay Estimation with Fallback
+
+| Field | Description |
+|-------|-------------|
+| **Primary** | RandomForest model served by the AI delay service |
+| **Fallback** | Average delay of completed journeys grouped by route and rush-hour period |
+| **Transparency** | Every recommendation and heatmap response states `delaySource` (`model` or `historical_average`), shown to the user as a badge |
+
+### FR-24: Search Replay
+
+| Field | Description |
+|-------|-------------|
+| **Display** | Animated replay on a schematic network of the search trace returned by the server for the selected priority |
+| **Controls** | Play, pause, step, reset, speed |
+| **Limit** | The trace is capped at 300 steps. A truncated trace is labelled, and the final route is drawn from the route legs |
+
+### FR-25: Disruption Simulation (Live Replan)
+
+| Field | Description |
+|-------|-------------|
+| **Input** | A leg of the shown route: exclude that trip, or exclude its train |
+| **Output** | The removed leg marked as broken and the alternative route with its explanation, or a message that none exists |
+| **Data effect** | None. Nothing is cancelled in the database |
+
+### FR-26: Delay Heatmap
+
+| Field | Description |
+|-------|-------------|
+| **Input** | Hour of day (0 to 23) and date |
+| **Output** | Expected delay and severity per route (low under 18 min, medium under 30, high otherwise), with the date, month and weekday used |
+
+### FR-27: Model Information
+
+| Field | Description |
+|-------|-------------|
+| **Output** | MAE, RMSE and R² against a per-route-average baseline and the most important features. States that the data is simulated. Reports the model as offline when unavailable |
+
 ---
 
 ## 8. Interface Requirements
@@ -491,6 +565,7 @@ The system follows a **3-Tier Client-Server Architecture** consisting of a Prese
 | **My Bookings Page** | Filterable tabs based on derived status (All / Upcoming / Completed / Cancelled). Booking cards with status badge, route, date/time, and Cancel/View Details buttons. |
 | **Booking Details / Ticket Page** | Styled printable ticket with: train name, route, date, departure/arrival times, passenger name, booking ID, total paid, payment status badge, QR code. Includes a Print button (opens browser print dialog). |
 | **Profile Page** | Editable form fields for personal information. Password change section with current/new password fields. Delete account button with confirmation. |
+| **Route Planner** | Station, date and priority selection; route cards with a delay-source badge; search replay on a network diagram; weight sliders; disruption simulation; delay heatmap; model information. |
 | **Admin Dashboard** | Statistics cards for total trains, journeys, users, bookings, active vs maintenance train status breakdown, and fleet passenger capacity metrics. Journey reports table grouped by route. |
 | **Admin Management Pages** | Tabular management pages for: Trains, Carriages, Stations, Routes, Journeys, Users. In the Journeys management page, Edit and Delete controls are accessible exclusively to Super Admins; regular Admins have Add and View capabilities. In the Trains page, Delete is restricted to Super Admin. |
 | **Error Displays** | Toast notifications (react-hot-toast) for success (green) and error (red) messages. Access Denied page (HTTP 403). Not Found page (HTTP 404). |
@@ -500,6 +575,7 @@ The system follows a **3-Tier Client-Server Architecture** consisting of a Prese
 - Accent colours: Cyan (#00e5ff) for interactive elements, Amber (#f59e0b) for pricing/gold elements, Green (#4ade80) for success, Red (#ef4444) for errors
 - Responsive layout supporting desktop and tablet viewports
 - Smooth page transitions using Framer Motion animations
+- The Route Planner reduces its animations when the user prefers reduced motion
 
 ### 8.2 Software Interfaces
 
@@ -510,6 +586,7 @@ The system follows a **3-Tier Client-Server Architecture** consisting of a Prese
 | **React Router v6** | Client-side routing for SPA navigation without full page reloads |
 | **bcryptjs** | Library used for password hashing (cost factor 10) |
 | **jsonwebtoken** | Library used for JWT generation and verification |
+| **AI Delay Service (FastAPI, scikit-learn)** | Optional internal service providing `/predict-delay/batch`, `/health` and `/model-info` |
 
 ### 8.3 Communication Interfaces
 
@@ -534,6 +611,7 @@ The system follows a **3-Tier Client-Server Architecture** consisting of a Prese
 | NFR-P02 | The booking creation transaction shall complete within 3 seconds under normal load |
 | NFR-P03 | The search results page shall render within 2 seconds after receiving API data |
 | NFR-P04 | The system shall support at least 10 concurrent active booking sessions without response degradation or locking deadlocks |
+| NFR-P05 | The route recommendation API shall respond within 3 seconds for up to 200 candidate journeys, including when the AI delay service does not answer within its 1.5 second timeout |
 
 ### 9.2 Security Requirements
 
@@ -554,6 +632,7 @@ The system follows a **3-Tier Client-Server Architecture** consisting of a Prese
 | NFR-R01 | Booking creation shall use database transactions; a failure at any step shall cause a full rollback, leaving no partial data |
 | NFR-R02 | The database shall enforce a UNIQUE constraint on (seat_id, journey_id) to prevent double-booking at the data layer |
 | NFR-R03 | Booking cancellation shall atomically update both the booking record and all associated ticket records within a single transaction |
+| NFR-R04 | Route recommendation and the delay heatmap shall keep working when the AI delay service is unavailable, using historical averages and reporting that source |
 
 ### 9.4 Usability Requirements
 
@@ -614,6 +693,11 @@ graph TB
         UC20b["UC-20b: Update & Delete Journey"]
         UC21["UC-21: Manage Users"]
         UC22["UC-22: View All Bookings"]
+        UC23["UC-23: Get Route Recommendation"]
+        UC24["UC-24: Replay Route Search"]
+        UC25["UC-25: Simulate Disruption & Replan"]
+        UC26["UC-26: View Delay Heatmap"]
+        UC27["UC-27: View Model Information"]
     end
 
     Guest(("👤 Guest"))
@@ -637,6 +721,11 @@ graph TB
     Passenger --> UC12
     Passenger --> UC13
     Passenger --> UC14
+    Passenger --> UC23
+    Passenger --> UC26
+    Passenger --> UC27
+    UC24 -. "<<extend>>" .-> UC23
+    UC25 -. "<<extend>>" .-> UC23
 
     UC08 -. "<<include>>" .-> UC07
 
@@ -662,6 +751,7 @@ graph TB
 ```
 
 **Use Case Relationships & Rationale:**
+- **Extends:** `UC-24: Replay Route Search` and `UC-25: Simulate Disruption & Replan` optionally **extend** `UC-23: Get Route Recommendation`.
 - **Actor Generalization:** `Super Admin` generalizes `Admin`, and `Admin` generalizes `Passenger`. An Admin inherits all Passenger capabilities (booking, profile, viewing tickets), and a Super Admin inherits all Admin capabilities.
 - **Includes:** `UC-08: Book Seats` **includes** `UC-07: View Seat Map` because a passenger cannot complete a seat reservation without first viewing and selecting seats on the carriage seat map.
 - **Privilege Partitioning:** `UC-20a (Create Journey)` is accessible to regular Admins, whereas `UC-20b (Update & Delete Journey)` and `UC-16b (Delete Train)` are restricted exclusively to Super Admins.
@@ -712,6 +802,11 @@ rectangle "Rail Egypt System" {
   usecase "UC-20b: Update & Delete Journey" as UC20b
   usecase "UC-21: Manage Users" as UC21
   usecase "UC-22: View All Bookings" as UC22
+  usecase "UC-23: Get Route Recommendation" as UC23
+  usecase "UC-24: Replay Route Search" as UC24
+  usecase "UC-25: Simulate Disruption & Replan" as UC25
+  usecase "UC-26: View Delay Heatmap" as UC26
+  usecase "UC-27: View Model Information" as UC27
 }
 
 guest --> UC01
@@ -731,6 +826,11 @@ passenger --> UC13
 passenger --> UC14
 
 UC08 ..> UC07 : <<include>>
+passenger --> UC23
+passenger --> UC26
+passenger --> UC27
+UC24 ..> UC23 : <<extend>>
+UC25 ..> UC23 : <<extend>>
 
 admin --> UC15
 admin --> UC16
@@ -1006,6 +1106,8 @@ This section describes the fundamental assumptions underlying the current system
 | EV-08 | Multi-language support (Arabic / English) | To serve the broader Egyptian population |
 | EV-09 | Per-carriage-class dynamic pricing | Currently all seats use the economy rate. A future version should look up the actual carriage class (economy/business/first) during booking and apply the corresponding rate (EGP 0.50, 1.00, or 1.50 per km). |
 | EV-10 | Station Staff verification portal | A dedicated interface for station employees to scan QR codes and verify passenger tickets |
+| EV-11 | Multi-leg booking | To book all legs of a recommended route together |
+| EV-12 | Delay model trained on real operating data | The current model learns simulated patterns, so its metrics do not show real-world accuracy |
 
 **Design for Evolvability:**
 - The 3-tier architecture ensures the frontend can be replaced (e.g., with a mobile app) without changing the backend
@@ -1135,6 +1237,12 @@ Milestones:  M1          M2                      M3      M4  M5
 | DELETE | /api/routes/:id | Admin | Delete a route |
 | GET | /api/users | Admin | List all users |
 | DELETE | /api/users/:id | Admin | Delete a user |
+| GET | /api/routes/recommend | Authenticated | Recommend routes (see `docs/contracts.md`) |
+| GET | /api/routes/delay-heatmap | Authenticated | Expected delay per route for an hour and date |
+| GET | /api/ai/status | Authenticated | AI delay service availability |
+| GET | /api/ai/model-info | Authenticated | Delay model metrics and feature importances |
+
+The last four endpoints share a limit of 600 requests per 15 minutes per IP.
 
 ### Appendix B — Pricing Configuration
 
@@ -1194,6 +1302,8 @@ carriage (1) ────────────── (N) seat
 | Carriages | 5 | 2 per T001, 1 per T002, 2 per T003; classes: economy and first |
 | Seats | 240 | 48 seats per carriage (rows 1–12, columns A/B/C/D) |
 | Users | 7 | 1 admin, 6 passengers |
+
+The route-planner seed script (`backend/scripts/seedRouteNetwork.js`) extends this data to 11 stations, 24 routes, trains T004 to T007, 384 completed historical journeys with simulated delays, and scheduled journeys for the coming days.
 
 ---
 

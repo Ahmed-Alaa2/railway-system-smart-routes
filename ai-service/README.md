@@ -2,6 +2,8 @@
 
 FastAPI microservice providing `RandomForestRegressor` delay predictions for the Smart Route Recommendation engine in `backend/`.
 
+To run this service together with the backend and frontend, create the `.venv` below, then run `npm run dev` from the repository root (see [../README.md](../README.md)).
+
 ## Setup & Installation
 
 ```powershell

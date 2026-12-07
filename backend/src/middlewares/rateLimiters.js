@@ -26,11 +26,14 @@ export const routePlannerLimiter = rateLimit({
     message: { success: false, message: 'Too many route planner requests, please slow down.' },
 });
 
-// Auth routes: stricter — 10 attempts per hour
+// Auth routes: stricter — 10 attempts per hour.
+// GET requests (session check, own profile) are not attempts: the frontend sends them on
+// page loads, so counting them signed users out. The global limiter still covers them.
 export const authLimiter = rateLimit({
     windowMs: 60 * 60 * 1000,
     max: 10,
     standardHeaders: true,
     legacyHeaders: false,
+    skip: (req) => req.method === 'GET',
     message: { success: false, message: 'Too many auth attempts, please try again in an hour.' },
 });
